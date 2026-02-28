@@ -106,7 +106,8 @@ impl fmt::Display for Wirexpr {
         use Wirexpr::*;
         match self {
             Basic(b) => write!(f, "{}", b),
-            Concat(v) => write!(f, "{{{}}}", v.iter().format(", "))
+            Concat(v) => write!(f, "{{{}}}", v.iter().format(", ")),
+            Not(inner) => write!(f, "~({})", inner),
         }
     }
 }
