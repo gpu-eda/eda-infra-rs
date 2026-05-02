@@ -3,7 +3,7 @@ name = "sverilogparse"
 version = "0.4.3"
 edition = "2021"
 description = "Verilog netlist (structural verilog) parser"
-license = "AGPL-3.0-only"
+authors = ["Zizheng Guo <gzz_2000@126.com>"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
