@@ -117,6 +117,12 @@ pub struct SVerilogCell {
     pub cell_name: CompactString,
     /// contains tuples of (macro_pin_name, wire_name).
     pub ioports: Vec<(CompactString, Wirexpr)>,
+    /// The RTL source location from the cell's `(* src = "file:line" *)`
+    /// attribute (Yosys source-provenance), if present. `None` for cells
+    /// with no such attribute — the common post-synthesis case. Other
+    /// attributes are still discarded; only `src` is captured (see the
+    /// leading-attribute handling in `sverilognom`).
+    pub src: Option<CompactString>,
 }
 
 mod sverilognom;

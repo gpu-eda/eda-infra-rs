@@ -21,39 +21,110 @@ fn u82str_unsafe(i: &[u8]) -> &str {
 /// comment: starts with // and ends with a line.
 /// do not use streaming operators here.
 /// performance critical.
+///
+/// Note: `(* ... *)` attributes are deliberately **not** consumed here — they
+/// carry `src` source provenance and are captured explicitly at the leading
+/// edge of each declaration/instantiation (see [leading_attributes]). A
+/// bare `(` that is not an attribute (e.g. an expression paren) breaks the
+/// loop as before, so expression parsing is unaffected.
 pub fn skip_whitespace_and_comment(mut i: &[u8]) -> IResult<&[u8], ()> {
     (i, _) = multispace0(i)?;
-    while i.len() > 0 {
-        if i[0] == b'/' {
-            i = match value(
-                (),
-                tuple((
-                    char('/'),
-                    alt((
-                        value((), pair(char('/'), is_not("\r\n"))),
-                        value((), tuple((char('*'), take_until("*/"), tag("*/")))),
-                    )),
+    while i.len() > 0 && i[0] == b'/' {
+        i = match value(
+            (),
+            tuple((
+                char('/'),
+                alt((
+                    value((), pair(char('/'), is_not("\r\n"))),
+                    value((), tuple((char('*'), take_until("*/"), tag("*/")))),
                 )),
-            )(i) as IResult<&[u8], ()>
-            {
-                Ok((i, ())) => i,
-                Err(_) => break,
-            };
-            (i, _) = multispace0(i)?;
-        } else if i[0] == b'(' {
-            // currently, we regard attributes as comments.
-            i = match value((), tuple((tag("(*"), take_until("*)"), tag("*)"))))(i)
-                as IResult<&[u8], ()>
-            {
-                Ok((i, ())) => i,
-                Err(_) => break,
-            };
-            (i, _) = multispace0(i)?;
-        } else {
-            break;
-        }
+            )),
+        )(i) as IResult<&[u8], ()>
+        {
+            Ok((i, ())) => i,
+            Err(_) => break,
+        };
+        (i, _) = multispace0(i)?;
     }
     Ok((i, ()))
+}
+
+/// True for characters allowed inside a bare (non-escaped) identifier or an
+/// attribute key: alphanumerics plus `_` and `$`. Shared by [ident] and
+/// [attr_key] so the two cannot drift.
+fn is_ident_char(c: u8) -> bool {
+    is_alphanumeric(c) || c == b'_' || c == b'$'
+}
+
+/// The name of an attribute key (`src`, `keep`, `fully_defined`, ...).
+fn attr_key(i: &[u8]) -> IResult<&[u8], &[u8]> {
+    take_till1(|c| !is_ident_char(c))(i)
+}
+
+/// An attribute value: a double-quoted string (inner bytes returned, Yosys
+/// `src` values contain no embedded quotes) or a bare token (e.g. `32'd1`).
+fn attr_value(i: &[u8]) -> IResult<&[u8], &[u8]> {
+    alt((
+        delimited(char('"'), take_till(|c| c == b'"'), char('"')),
+        take_till1(|c: u8| c == b',' || c.is_ascii_whitespace()),
+    ))(i)
+}
+
+/// Given the body between `(*` and `*)`, return the `src` attribute's string
+/// value if the block declares one. Scans the comma-separated `key [= value]`
+/// list one pair at a time and stops at the first `src = "..."`; other keys are
+/// skipped. Short-circuiting avoids allocating a `Vec` of every pair on what is,
+/// for Yosys output, a per-cell hot path.
+fn extract_src_attr(mut body: &[u8]) -> Option<CompactString> {
+    loop {
+        let (rest, key) = delimited(multispace0, attr_key, multispace0)(body).ok()?;
+        let (rest, val): (&[u8], Option<&[u8]>) = opt(preceded(
+            pair(char('='), multispace0),
+            terminated(attr_value, multispace0),
+        ))(rest)
+        .ok()?;
+        if key == b"src" {
+            if let Some(v) = val {
+                return Some(CompactString::from(u82str_unsafe(v)));
+            }
+        }
+        // Advance past the comma to the next `key [= value]`, or stop.
+        let comma: IResult<&[u8], char> = char(',')(rest);
+        match comma {
+            Ok((next, _)) => body = next,
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Consume the whitespace, comments, and `(* ... *)` attribute block(s) that
+/// precede a declaration/instantiation, returning the value of the `src`
+/// attribute if any block declares one (first wins). Unlike the generic
+/// [ws]/whitespace skipper this does not silently drop the attributes — it
+/// inspects them for `src` provenance. When there is no attribute it just skips
+/// leading whitespace and returns `None`.
+///
+/// Note: because [skip_whitespace_and_comment] no longer treats `(* ... *)` as
+/// whitespace, attributes are only accepted where this is called (module
+/// declaration, port items, and module-body items) — the positions Yosys/DC
+/// structural netlists actually emit them. This narrows accepted input versus
+/// the crate's earlier "attributes silently ignored anywhere" behaviour.
+fn leading_attributes(i: &[u8]) -> IResult<&[u8], Option<CompactString>> {
+    let (mut i, ()) = skip_whitespace_and_comment(i)?;
+    let mut src = None;
+    loop {
+        let block: IResult<&[u8], &[u8]> =
+            delimited(tag("(*"), take_until("*)"), tag("*)"))(i);
+        let (rest, body) = match block {
+            Ok(v) => v,
+            Err(_) => break,
+        };
+        if src.is_none() {
+            src = extract_src_attr(body);
+        }
+        (i, _) = skip_whitespace_and_comment(rest)?;
+    }
+    Ok((i, src))
 }
 
 /// a higher-order parser transforming a parser to one that
@@ -81,7 +152,7 @@ fn ident(i: &[u8]) -> IResult<&[u8], CompactString> {
             ),
             recognize(pair(
                 satisfy(|c| c.is_alphabetic() || c == '_'),
-                take_till(|c| !is_alphanumeric(c) && c != b'_' && c != b'$'),
+                take_till(|c| !is_ident_char(c)),
             )),
         )),
         |s| CompactString::from(u82str_unsafe(s)),
@@ -298,6 +369,9 @@ enum PortItem {
 /// port name), then falls back to the legacy `portdef`.
 fn port_item(i: &[u8]) -> IResult<&[u8], PortItem> {
     use WireDefType::*;
+    // Skip any per-port `(* ... *)` attributes (the generic whitespace skipper
+    // no longer eats them). Port-level provenance is not retained.
+    let (i, _) = leading_attributes(i)?;
     let ansi = map(
         tuple((
             ws(alt((
@@ -359,38 +433,48 @@ fn assign(i: &[u8]) -> IResult<&[u8], SVerilogAssign> {
     )(i)
 }
 
-fn cell(i: &[u8]) -> IResult<&[u8], SVerilogCell> {
-    map(
-        tuple((
-            ws(ident),
-            ident,
-            delimited(
-                ws(char('(')),
-                cut(separated_list0(
-                    char(','),
-                    map(
-                        tuple((
-                            ws(char('.')),
-                            ident,
-                            ws(char('(')),
-                            opt(wirexpr),
-                            ws(char(')')),
-                        )),
-                        |(_, name, _, expr, _)| expr.map(|e| (name, e)),
-                    ),
-                )),
-                pair(ws(char(')')), ws(char(';'))),
-            ),
-        )),
-        |(macro_name, cell_name, ioports)| SVerilogCell {
+fn cell(i: &[u8], src: Option<CompactString>) -> IResult<&[u8], SVerilogCell> {
+    // `src` is the provenance captured from the leading `(* src = ... *)`
+    // attribute by the module-body loop (which parses attributes before
+    // dispatching, since `skip_whitespace_and_comment` no longer eats them).
+    let (i, (macro_name, cell_name, ioports)) = tuple((
+        ws(ident),
+        ident,
+        delimited(
+            ws(char('(')),
+            cut(separated_list0(
+                char(','),
+                map(
+                    tuple((
+                        ws(char('.')),
+                        ident,
+                        ws(char('(')),
+                        opt(wirexpr),
+                        ws(char(')')),
+                    )),
+                    |(_, name, _, expr, _)| expr.map(|e| (name, e)),
+                ),
+            )),
+            pair(ws(char(')')), ws(char(';'))),
+        ),
+    ))(i)?;
+    Ok((
+        i,
+        SVerilogCell {
             macro_name,
             cell_name,
             ioports: ioports.into_iter().filter_map(|port| port).collect(),
+            src,
         },
-    )(i)
+    ))
 }
 
 fn module(i: &[u8]) -> IResult<&[u8], (CompactString, SVerilogModule)> {
+    // Skip any module-level `(* ... *)` attributes (e.g. `(* blackbox *)`,
+    // `(* top = 1 *)`) that precede the `module` keyword — the generic
+    // whitespace skipper no longer consumes them. Module-level provenance is
+    // out of scope; we only retain `src` on cells.
+    let (i, _) = leading_attributes(i)?;
     let (i, (name, port_items)) = pair(
         preceded(ws(tag("module")), cut(ident)),
         cut(delimited(
@@ -421,11 +505,20 @@ fn module(i: &[u8]) -> IResult<&[u8], (CompactString, SVerilogModule)> {
 
     let mut assigns = Vec::new();
     let mut cells = Vec::new();
-    let (i, _) = many0_count(alt((
-        |i| wiredef_push_(i, &mut defs),
-        map(assign, |a| assigns.push(a)),
-        map(cell, |c| cells.push(c)),
-    )))(i)?;
+    let (i, _) = many0_count(|i| {
+        // Capture any leading `(* src = ... *)` attribute before dispatching to
+        // the item parsers. For a cell it becomes the cell's provenance; for a
+        // wire/assign it is simply consumed (only `src` on cells is retained).
+        let (i, src) = leading_attributes(i)?;
+        // Bind the result so the `alt` parser temporary (which borrows `src`)
+        // is dropped before `src` at the end of this closure body.
+        let parsed = alt((
+            |i| wiredef_push_(i, &mut defs),
+            map(assign, |a| assigns.push(a)),
+            map(|i| cell(i, src.clone()), |c| cells.push(c)),
+        ))(i);
+        parsed
+    })(i)?;
     let (i, _) = cut(ws(tag("endmodule")))(i)?;
     Ok((
         i,

@@ -135,6 +135,11 @@ impl fmt::Display for SVerilogAssign {
 
 impl fmt::Display for SVerilogCell {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        // Re-emit the captured `src` provenance attribute so parse → format →
+        // parse round-trips it. Cells without provenance print unchanged.
+        if let Some(src) = &self.src {
+            write!(f, "(* src = \"{}\" *) ", src)?;
+        }
         write!(
             f,
             "{} {}({});",

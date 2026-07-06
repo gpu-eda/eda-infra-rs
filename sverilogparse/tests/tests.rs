@@ -192,3 +192,43 @@ endmodule
 "
     );
 }
+
+const VERILOG_ATTRIBUTES: &str = include_str!("attributes.v");
+
+#[test]
+fn test_src_attribute() {
+    clilog::init_stdout_simple_trace();
+    let parsed = SVerilog::parse_str(VERILOG_ATTRIBUTES).expect("parse error");
+    println!("Parsed is: {parsed:?}");
+    let (_, m) = &parsed.modules[0];
+    let by_name = |n: &str| {
+        m.cells
+            .iter()
+            .find(|c| c.cell_name == n)
+            .unwrap_or_else(|| panic!("no cell {n}"))
+    };
+
+    // `(* src = ... *)` on its own line is captured onto the cell.
+    assert_eq!(by_name("g1").src.as_deref(), Some("prov.v:5.10-5.25"));
+    // `src` need not be the first attribute in a multi-attribute block.
+    assert_eq!(by_name("g2").src.as_deref(), Some("prov.v:6.3-6.18"));
+    // a cell with no `(* src *)` carries no provenance.
+    assert_eq!(by_name("g3").src, None);
+
+    // Round-trip: format -> parse preserves `src` on every cell.
+    let reparsed =
+        SVerilog::parse_str(&format!("{parsed}")).expect("round-trip parse error");
+    let (_, rm) = &reparsed.modules[0];
+    for c in &m.cells {
+        let rc = rm
+            .cells
+            .iter()
+            .find(|x| x.cell_name == c.cell_name)
+            .unwrap_or_else(|| panic!("cell {} lost in round-trip", c.cell_name));
+        assert_eq!(
+            rc.src, c.src,
+            "src mismatch after round-trip for cell {}",
+            c.cell_name
+        );
+    }
+}
