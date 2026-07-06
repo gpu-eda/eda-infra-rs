@@ -129,6 +129,16 @@ pub struct NetlistDB {
     /// This information actually contains the tree structure that
     /// might be useful later when we implement verilog writer.
     pub cellnames: Vec<HierName>,
+    /// Cell index to RTL source location, from the source `SVerilogCell.src`
+    /// (`(* src = "file:line" *)`), if the netlist carried it.
+    ///
+    /// Parallel to [`celltypes`](Self::celltypes)/[`cellnames`](Self::cellnames):
+    /// `cell_src[cellid]` is the provenance of cell `cellid`. `None` for the
+    /// top-level cell (index 0), for synthesised cells (e.g. inverters inserted
+    /// for `assign` inversions), and for any leaf cell whose netlist had no
+    /// `src` attribute — the common case for `-noattr` / non-provenance flows,
+    /// so this is `None`-heavy and behaviourally inert when absent.
+    pub cell_src: Vec<Option<CompactString>>,
     /// Logic pin classes.
     logicpintypes: Vec<LogicPinType>,
     /// Logic pin index to name.

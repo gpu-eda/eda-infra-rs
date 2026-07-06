@@ -150,15 +150,21 @@ impl NetlistDB {
         r.copied()
     }
 
-    /// Insert a cell with hier name and macro name.
-    /// Returns the new cell id.
+    /// Insert a cell with hier name, macro name, and optional RTL source
+    /// location (`SVerilogCell.src`). Returns the new cell id.
     #[inline]
-    fn insert_cell(&mut self, hier: HierName, macro_name: CompactString) -> usize {
+    fn insert_cell(
+        &mut self,
+        hier: HierName,
+        macro_name: CompactString,
+        src: Option<CompactString>,
+    ) -> usize {
         let id = self.num_cells;
         self.num_cells += 1;
         self.cellname2id.insert(hier.clone(), id);
         self.celltypes.push(macro_name);
         self.cellnames.push(hier);
+        self.cell_src.push(src);
         id
     }
 
@@ -258,7 +264,7 @@ impl NetlistDB {
                 }
                 None => {
                     // leaf cell.
-                    self.insert_cell(new_hier.clone(), cell.macro_name.clone());
+                    self.insert_cell(new_hier.clone(), cell.macro_name.clone(), cell.src.clone());
                     (
                         true,
                         Either::Right(cell.ioports.iter().map(|(macro_pin_name, expr)| {
@@ -349,7 +355,9 @@ impl NetlistDB {
                                 cur: CompactString::from(cell_name_str),
                             };
 
-                            self.insert_cell(inv_hier.clone(), inv_macro.clone());
+                            // Synthesised inverter (from an `assign` inversion) —
+                            // no RTL source location.
+                            self.insert_cell(inv_hier.clone(), inv_macro.clone(), None);
 
                             // Create output pin Y, connected to LHS net
                             let y_id = self.get_or_insert_logic_pin(&inv_hier, &pin_y, None);
@@ -444,6 +452,7 @@ impl NetlistDB {
             portname2pinid: HashMap::new(),
             celltypes: Vec::with_capacity(est_num_cells),
             cellnames: Vec::with_capacity(est_num_cells),
+            cell_src: Vec::with_capacity(est_num_cells),
             logicpintypes: Vec::with_capacity(est_num_logic_pins),
             logicpinnames: Vec::with_capacity(est_num_logic_pins),
             pinid2logicpinid: Vec::new(),
@@ -462,6 +471,7 @@ impl NetlistDB {
         db.cellname2id.insert(HierName::empty(), 0);
         db.celltypes.push(top_name.clone());
         db.cellnames.push(HierName::empty());
+        db.cell_src.push(None); // top-level cell has no RTL source location
 
         let mut net_sets = DisjointSet::with_capacity(est_num_logic_pins);
 
