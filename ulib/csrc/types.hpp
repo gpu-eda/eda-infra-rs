@@ -23,7 +23,12 @@ typedef float f32;
 typedef double f64;
 
 #if defined(__NVCC__) || defined(__HIP_DEVICE_COMPILE__)
-#include <math_constants.h>
+// `math_constants.h` is a CUDA toolkit header; ROCm has no such file. The four
+// macros below need `nanf`/`nan`/`INFINITY`, which come from <cmath>, and
+// nothing here uses the CUDART_* constants that header actually provides — so
+// include what's used. Guarding this on `__NVCC__` alone would work for CUDA
+// but leaves HIP-on-AMD without the macros; <cmath> serves both.
+#include <cmath>
 #define f32_NAN nanf("")
 #define f64_NAN nan("")
 #define f32_INFINITY INFINITY
