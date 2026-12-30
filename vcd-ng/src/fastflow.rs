@@ -127,7 +127,8 @@ impl<R: Read> FastFlow<R> {
                 b'b' => match line.iter().rposition(|c| *c == b' ') {
                     Some(i) => FastFlowToken::Value(FFValueChange {
                         id: IdCode::new(&line[i + 1..])?,
-                        bits: &line[1..i],
+                        // There can be more than one space before the code.
+                        bits: line[1..i].trim_ascii_end(),
                     }),
                     None => return Err(InvalidData("vec value w/o space").into()),
                 },
@@ -183,7 +184,7 @@ $dumpvars
 #250
 1!
 b00000000000000000000000000000000 #0
-bxxxx $o
+bxxxx  $o
 "###;
     let mut f = FastFlow::new(&buf[..], 64);
     assert_eq!(f.first_timestamp().unwrap(), Some(0));
