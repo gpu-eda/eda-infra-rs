@@ -6,7 +6,7 @@ use nom::{
     // only include completes.
     character::complete::{char, digit1, multispace0, one_of, satisfy},
     character::{is_alphanumeric, is_hex_digit},
-    combinator::{cut, map, opt, recognize, value},
+    combinator::{cut, map, not, opt, recognize, value},
     multi::{fold_many0, many0, many0_count, separated_list0},
     sequence::{delimited, pair, preceded, terminated, tuple},
     IResult,
@@ -362,6 +362,13 @@ enum PortItem {
     },
 }
 
+/// Skip `signed` in a declaration. It says how to do arithmetic on the net, and a
+/// structural netlist does none. Yosys writes it for ports that are signed in the RTL.
+fn skip_signed(i: &[u8]) -> IResult<&[u8], ()> {
+    let keyword = terminated(tag("signed"), not(take_till1(|c| !is_ident_char(c))));
+    value((), opt(ws(keyword)))(i)
+}
+
 /// Parse one entry from the module header port list.
 ///
 /// Tries the ANSI form first (since `input`/`output`/`inout` are
@@ -384,13 +391,14 @@ fn port_item(i: &[u8]) -> IResult<&[u8], PortItem> {
             // emit `input wire CLK`; others omit it. Discarded — the
             // direction is what matters for downstream consumers.
             opt(ws(alt((tag("wire"), tag("reg"))))),
+            skip_signed,
             opt(map(
                 tuple((char('['), ws(int), char(':'), ws(int), char(']'))),
                 |(_, l, _, r, _)| SVerilogRange(l, r),
             )),
             ws(cut(ident)),
         )),
-        |(typ, _net_type, width, name)| PortItem::Ansi { name, typ, width },
+        |(typ, _net_type, _, width, name)| PortItem::Ansi { name, typ, width },
     );
     alt((ansi, map(portdef, PortItem::Legacy)))(i)
 }
@@ -403,6 +411,7 @@ fn wiredef_push_<'i>(i: &'i [u8], defs: &mut Vec<SVerilogWireDef>) -> IResult<&'
         value(InOut, tag("inout")),
         value(Wire, tag("wire")),
     )))(i)?;
+    let (i, ()) = skip_signed(i)?;
     let (i, width) = opt(map(
         tuple((char('['), ws(int), char(':'), ws(int), char(']'))),
         |(_, l, _, r, _)| SVerilogRange(l, r),

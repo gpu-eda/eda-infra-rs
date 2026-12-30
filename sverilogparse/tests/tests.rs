@@ -165,6 +165,30 @@ endmodule
     );
 }
 
+const VERILOG_SIGNED: &str = include_str!("signed.v");
+
+/// `signed` is dropped, but not from the start of a name.
+#[test]
+fn test_signed() {
+    let parsed = SVerilog::parse_str(VERILOG_SIGNED).expect("parse error");
+    assert_eq!(
+        format!("{parsed}"),
+        "\
+module signed_test(a, b, signed_c, d);
+  input [3:0] a;
+  input b;
+  output signed_c;
+  output [1:0] d;
+  wire [3:0] e;
+  wire f;
+  wire g;
+  wire signed_h;
+
+endmodule
+"
+    );
+}
+
 #[test]
 fn test_allow_not_connected() {
     let parsed = SVerilog::parse_str(VERILOG_NOT_CONNECTED).expect("parse error");
