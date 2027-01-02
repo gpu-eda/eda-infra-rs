@@ -256,3 +256,25 @@ fn test_src_attribute() {
         );
     }
 }
+
+/// RTL and unusual netlists give an error, which the caller can report.
+#[test]
+fn unsupported_syntax_is_an_error() {
+    let parse = |body: &str| SVerilog::parse_str(&format!("module t(a, b);\n{body}\nendmodule\n"));
+    for body in [
+        "assign b = {a[0], ~a[1]};",
+        "assign b = {a[0], {2{~a[1]}}};",
+        "assign b = 4'dx;",
+        "assign b = 4'd1x;",
+        "assign b = 0'b0;",
+        "assign b = 2'b00x1;",
+        "assign b = 4'b2;",
+        // A character of several bytes across the end of the quoted source, at any offset.
+        "always @(posedge clk) q <= d; // ééééééééééééééééééééééé",
+        "always @(posedge clk)  q <= d; // ééééééééééééééééééééééé",
+    ] {
+        assert!(parse(body).is_err(), "{body}");
+    }
+    let value = |body: &str| format!("{:?}", parse(body).unwrap().modules[0].1.assigns[0].rhs);
+    assert_eq!(value("assign b = 4'b0X1Z;"), value("assign b = 4'b0x1z;"));
+}

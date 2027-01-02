@@ -6,7 +6,7 @@ use nom::{
     // only include completes.
     character::complete::{char, digit1, multispace0, one_of, satisfy},
     character::{is_alphanumeric, is_hex_digit},
-    combinator::{cut, map, not, opt, recognize, value},
+    combinator::{cut, map, map_opt, not, opt, recognize, value},
     multi::{fold_many0, many0, many0_count, separated_list0},
     sequence::{delimited, pair, preceded, terminated, tuple},
     IResult,
@@ -175,7 +175,7 @@ fn uint(input: &[u8]) -> IResult<&[u8], usize> {
 /// if the width of the constant exceeds 128, it will be split to multiple
 /// 128-bit entries.
 fn literal(i: &[u8]) -> IResult<&[u8], Vec<WirexprBasic>> {
-    map(
+    map_opt(
         tuple((
             uint,
             char('\''),
@@ -186,7 +186,8 @@ fn literal(i: &[u8]) -> IResult<&[u8], Vec<WirexprBasic>> {
         )),
         |(width, _, radix, hexint)| {
             use awint::ExtAwi;
-            let width_nonzero = NonZeroUsize::new(width).unwrap();
+            let hexint = &hexint.to_ascii_lowercase()[..];
+            let width_nonzero = NonZeroUsize::new(width)?;
             let radix = match radix {
                 'b' | 'B' => 2,
                 'o' | 'O' => 8,
@@ -198,14 +199,15 @@ fn literal(i: &[u8]) -> IResult<&[u8], Vec<WirexprBasic>> {
             let has_xz = hexint.iter().any(|c| matches!(*c, b'x' | b'z'));
             let (mut value, mut is_xz) = if !has_xz {
                 (
-                    ExtAwi::from_bytes_radix(None, hexint, radix, width_nonzero).unwrap(),
+                    ExtAwi::from_bytes_radix(None, hexint, radix, width_nonzero).ok()?,
                     ExtAwi::zero(width_nonzero),
                 )
             } else {
                 // we need to decode the x/z into is_xz bits.
                 // also we need to expand the highest-digit if it is x or z.
                 let (radix_full_char, radix_bits) = match radix {
-                    10 => panic!("base 10 literals cannot have x/z."),
+                    // Valid Verilog only as a single digit, which netlists don't use.
+                    10 => return None,
                     2 => (b'1', 1),
                     8 => (b'7', 3),
                     16 => (b'f', 4),
@@ -224,7 +226,7 @@ fn literal(i: &[u8]) -> IResult<&[u8], Vec<WirexprBasic>> {
                         b'z' => (radix_full_char, radix_full_char),
                         num @ _ => (num, b'0'),
                     };
-                    pos -= 1;
+                    pos = pos.checked_sub(1)?; // more digits than the width
                     tmp_value[pos] = d_value;
                     tmp_is_xz[pos] = d_is_xz;
                 }
@@ -235,9 +237,9 @@ fn literal(i: &[u8]) -> IResult<&[u8], Vec<WirexprBasic>> {
                     }
                 }
                 let value =
-                    ExtAwi::from_bytes_radix(None, &tmp_value, radix, full_width_nonzero).unwrap();
+                    ExtAwi::from_bytes_radix(None, &tmp_value, radix, full_width_nonzero).ok()?;
                 let is_xz =
-                    ExtAwi::from_bytes_radix(None, &tmp_is_xz, radix, full_width_nonzero).unwrap();
+                    ExtAwi::from_bytes_radix(None, &tmp_is_xz, radix, full_width_nonzero).ok()?;
                 (value, is_xz)
             };
 
@@ -258,7 +260,7 @@ fn literal(i: &[u8]) -> IResult<&[u8], Vec<WirexprBasic>> {
                 }
             }
             ret.reverse();
-            ret
+            Some(ret)
         },
     )(i)
 }
@@ -300,8 +302,8 @@ fn wirexpr(i: &[u8]) -> IResult<&[u8], Wirexpr> {
                 Concat(l)
             }
         }),
-        // concat
-        map(
+        // concat. An error if there's an inversion in it, which `Concat` can't hold.
+        map_opt(
             delimited(
                 ws(char('{')),
                 separated_list0(char(','), ws(cut(wirexpr))),
@@ -313,12 +315,10 @@ fn wirexpr(i: &[u8]) -> IResult<&[u8], Wirexpr> {
                     match w {
                         Basic(basic) => v.push(basic),
                         Concat(ref mut v2) => v.append(v2),
-                        Not(_) => {
-                            panic!("NOT expression inside concatenation is not supported")
-                        }
+                        Not(_) => return None,
                     }
                 }
-                Concat(v)
+                Some(Concat(v))
             },
         ),
     ))(i)
@@ -569,9 +569,9 @@ impl From<nom::Err<nom::error::Error<&[u8]>>> for ParseError {
             },
             nom::Err::Error(e) | nom::Err::Failure(e) => ParseError {
                 code: e.code,
-                partial_input: std::str::from_utf8(&e.input[..e.input.len().min(50)])
-                    .unwrap()
-                    .to_string(),
+                // The 50 bytes can end inside a character.
+                partial_input: String::from_utf8_lossy(&e.input[..e.input.len().min(50)])
+                    .into_owned(),
             },
         }
     }
