@@ -264,6 +264,11 @@ fn unsupported_syntax_is_an_error() {
     for body in [
         "assign b = {a[0], ~a[1]};",
         "assign b = {a[0], {2{~a[1]}}};",
+        "assign ~b = a;",
+        "INV g(.A(~a), .Y(b));",
+        "INV g(.A((~a)), .Y(b));",
+        "assign b = 99999999999999999999;",
+        "wire [99999999999999999999:0] w;",
         "assign b = 4'dx;",
         "assign b = 4'd1x;",
         "assign b = 0'b0;",
@@ -276,5 +281,7 @@ fn unsupported_syntax_is_an_error() {
         assert!(parse(body).is_err(), "{body}");
     }
     let value = |body: &str| format!("{:?}", parse(body).unwrap().modules[0].1.assigns[0].rhs);
+    assert_eq!(value("assign b = ~(~a);"), value("assign b = a;"));
+    assert_eq!(value("assign b = ~~~a;"), value("assign b = ~a;"));
     assert_eq!(value("assign b = 4'b0X1Z;"), value("assign b = 4'b0x1z;"));
 }

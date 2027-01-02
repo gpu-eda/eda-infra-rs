@@ -6,7 +6,7 @@ use nom::{
     // only include completes.
     character::complete::{char, digit1, multispace0, one_of, satisfy},
     character::{is_alphanumeric, is_hex_digit},
-    combinator::{cut, map, map_opt, not, opt, recognize, value},
+    combinator::{cut, map, map_opt, not, opt, recognize, value, verify},
     multi::{fold_many0, many0, many0_count, separated_list0},
     sequence::{delimited, pair, preceded, terminated, tuple},
     IResult,
@@ -160,14 +160,14 @@ fn ident(i: &[u8]) -> IResult<&[u8], CompactString> {
 }
 
 fn int(input: &[u8]) -> IResult<&[u8], isize> {
-    map(recognize(preceded(opt(char('-')), digit1)), |i| {
-        isize::from_str(u82str_unsafe(i)).unwrap()
+    map_opt(recognize(preceded(opt(char('-')), digit1)), |i| {
+        isize::from_str(u82str_unsafe(i)).ok()
     })(input)
 }
 
 fn uint(input: &[u8]) -> IResult<&[u8], usize> {
-    map(recognize(digit1), |i| {
-        usize::from_str(u82str_unsafe(i)).unwrap()
+    map_opt(recognize(digit1), |i| {
+        usize::from_str(u82str_unsafe(i)).ok()
     })(input)
 }
 
@@ -272,7 +272,10 @@ fn wirexpr(i: &[u8]) -> IResult<&[u8], Wirexpr> {
         // unary NOT: ~wirexpr
         map(
             preceded(ws(char('~')), cut(wirexpr)),
-            |inner| Not(Box::new(inner)),
+            |inner| match inner {
+                Not(twice) => *twice,
+                inner => Not(Box::new(inner)),
+            },
         ),
         // parenthesized expression: (expr)
         delimited(ws(char('(')), cut(wirexpr), ws(char(')'))),
@@ -324,6 +327,12 @@ fn wirexpr(i: &[u8]) -> IResult<&[u8], Wirexpr> {
     ))(i)
 }
 
+/// An expression without an inversion. Only the right side of an `assign` can have one,
+/// because that's the only place where `netlistdb` makes an inverter for it.
+fn wirexpr_without_not(i: &[u8]) -> IResult<&[u8], Wirexpr> {
+    verify(wirexpr, |expr| !matches!(expr, Wirexpr::Not(_)))(i)
+}
+
 fn portdef(i: &[u8]) -> IResult<&[u8], SVerilogPortDef> {
     use SVerilogPortDef::*;
     alt((
@@ -331,7 +340,7 @@ fn portdef(i: &[u8]) -> IResult<&[u8], SVerilogPortDef> {
         map(
             pair(
                 preceded(ws(char('.')), cut(ident)),
-                delimited(ws(char('(')), cut(wirexpr), ws(char(')'))),
+                delimited(ws(char('(')), cut(wirexpr_without_not), ws(char(')'))),
             ),
             |(name, expr)| Conn(name, expr),
         ),
@@ -433,7 +442,7 @@ fn assign(i: &[u8]) -> IResult<&[u8], SVerilogAssign> {
     map(
         tuple((
             ws(tag("assign")),
-            cut(wirexpr),
+            cut(wirexpr_without_not),
             ws(cut(char('='))),
             cut(wirexpr),
             ws(cut(char(';'))),
@@ -458,7 +467,7 @@ fn cell(i: &[u8], src: Option<CompactString>) -> IResult<&[u8], SVerilogCell> {
                         ws(char('.')),
                         ident,
                         ws(char('(')),
-                        opt(wirexpr),
+                        opt(wirexpr_without_not),
                         ws(char(')')),
                     )),
                     |(_, name, _, expr, _)| expr.map(|e| (name, e)),
